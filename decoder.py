@@ -20,7 +20,11 @@ class Parser:
             match = re.search(r"Sync:\s*[+-]?(P25p[12]|DMR)", line)
             if match:
                 return dict(event="sync", protocol=match[1], text=line)
-        if "Iden:" in line:
+        if "Base Frequency Not Found" in line:
+            self.pending = None
+            return dict(event="unresolved_frequency", text=line)
+        if re.match(r"Iden:\s*\d+;\s*Base Frequency:\s*\d+ Hz", line):
+            self.pending = None
             return dict(event="bandplan", text=line)
         match = re.search(r"Net ID:\s*(\d+) Site ID:\s*(\d+)", line)
         if match:

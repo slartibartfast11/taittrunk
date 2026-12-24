@@ -96,3 +96,50 @@ first sync and site report during the counted dwell, still measured from R.
 Missing fields indicate no such event. first_site_seconds remains relative
 to dwell start. Decoder timestamps reflect pipe arrival, including buffering
 and broadcast cadence. These measurements cannot establish PLL lock time.
+
+## Single-radio surveys and tracking
+
+These experimental receive-only tools use the same config.toml and console
+decoder as monitor.py. Stop other serial controllers first. Run one tool at
+a time. Use Ctrl+C to stop. Each run writes a new directory under logs/.
+The survey and discovery commands take MHz. Both followers take integer Hz.
+
+| Tool | Purpose | Results |
+|---|---|---|
+| bandscan.py | Sweep an inclusive range, classifying repeated syncs | summary.csv and sync.jsonl |
+| follow.py | Sample P25 group grants and updates for a fixed dwell, then check control reacquisition | follow.jsonl |
+| dmr_discover.py | Correlate Connect Plus grants with observed slot, target and source | map.csv and discover.jsonl |
+| tier3_follow.py | Follow logical group grants on the two configured Capacity Max sites | tier3.jsonl |
+
+Use synthetic examples below as templates. Replace values with your own.
+Remove --preview to tune. Both followers require integer Hz.
+
+```sh
+python bandscan.py 400 401 --step 12500 --preview
+python follow.py --hz 400000000 --low 400000000 --high 401000000 --count 5
+python dmr_discover.py 400 --survey logs/RUN/summary.csv --site 7 8 --preview
+python tier3_follow.py --hz 400000000 --preview
+```
+
+For Tier III append one section per control frequency to your ignored
+config.toml. Copy SYS from the serving report as a hexadecimal integer.
+The display numbering can change during startup. The raw SYS stays stable.
+Colour filtering is optional. Use decimal LPCNs and integer Hz.
+
+```toml
+[tier3.400000000]
+syscode = 0x3405
+colour = 7
+channels = { 7 = 400012500, 8 = 400025000 }
+```
+
+Repeat --map LPCN=HZ for temporary overrides and --tg ID to filter.
+--audio restarts DSD-FME with PulseAudio on the granted slot for each probe.
+Sound may start before identity or encryption is known. --skip-encrypted
+returns on detected encrypted calls. The default is muted. A change of
+speaker before initial confirmation can prevent a match.
+
+For Connect Plus replace RUN with the bandscan session directory or supply
+candidate frequencies after the control frequency in MHz. Short sweeps can
+miss intermittent traffic. Verify tentative mappings independently.
+Keep captures and local configuration private.

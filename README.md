@@ -67,3 +67,32 @@ and updates are logged as observations and never trigger retuning.
 Repeated grants can belong to a single call. DMR support covers sync and
 Connect Plus identity and neighbour announcements. Other messages remain
 in the raw log. Parsing depends on the decoder's console format.
+
+## Compare reception with and without RSSI polling
+
+Use the same prior monitor capture for both runs. Replace RUN with its directory.
+
+```sh
+capture=logs/RUN/events.jsonl
+python survey_log.py "$capture" --preview
+python survey_log.py "$capture" --no-rssi
+python survey_log.py "$capture" --rssi
+```
+
+The survey rechecks the first primary at the end. The switches override
+probe_rssi for one run. One instantaneous raw sample is requested after
+each accepted tune with a P response. Check rssi_status before comparing
+values. A failed RSSI query can still leave a valid tune. No dBm calibration
+is assumed. Compare summary.jsonl across runs, allowing for changing RF
+conditions and the extra time spent polling before the dwell.
+
+Times ending in _ms are host monotonic offsets from the R write, except
+_rtt_ms which measures each command to its first matching checked response
+(including rejections). serial_ms includes guards and optional RSSI polling.
+dwell_start_ms includes the additional discard. Each channel's transition.jsonl
+records pre-dwell output that may belong to the previous tune. transition_sync_ms
+is the first sync in that window. dwell_sync_ms and dwell_site_ms are the
+first sync and site report during the counted dwell, still measured from R.
+Missing fields indicate no such event. first_site_seconds remains relative
+to dwell start. Decoder timestamps reflect pipe arrival, including buffering
+and broadcast cadence. These measurements cannot establish PLL lock time.

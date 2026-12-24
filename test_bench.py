@@ -61,3 +61,42 @@ class Bench(unittest.TestCase):
         parse("Group Voice Channel Grant Update - Implicit")
         parse("Channel 1 [2020] Group 1 [42][002A]")
         self.assertEqual(parse("Frequency: 453.200000 MHz;")["event"], "grant")
+
+    def test_rssi_timing(self):
+        from io import StringIO
+        from survey_log import serial_times
+        for reply, status in [(radio.frame("j", "064-1123"), "OK"),
+                              (radio.frame("-", "06q"), "REJECTED")]:
+            port = Mock(in_waiting=64)
+            replies = iter([radio.frame("+", "R"), radio.frame("Q", "P"), reply])
+            pending = []
+
+            def write(data):
+                pending.append(next(replies))
+                return len(data)
+
+            port.write.side_effect = write
+            port.read.side_effect = lambda size: pending.pop() if pending else b""
+            link = radio.Link(port, StringIO(), 0.2, 0.02)
+            timing = {}
+            result = radio.tune(link, 453200000, True, timing=timing)
+            ready = time.monotonic()
+            values = serial_times(timing, ready, ready + 0.5)
+            self.assertEqual(result["rssi_status"], status)
+            self.assertEqual(result["rssi_raw"], -1123 if status == "OK" else None)
+            self.assertTrue(result["accepted"])
+            self.assertLess(values["tune_reply_ms"], values["pulse_tx_ms"])
+            self.assertLess(values["pulse_reply_ms"], values["rssi_tx_ms"])
+            self.assertLess(values["rssi_reply_ms"], values["serial_ms"])
+
+    def test_transition(self):
+        from queue import SimpleQueue
+        from survey_log import observe
+        lines = SimpleQueue()
+        for t in (9, 10.1, 11.2):
+            lines.put((t, "Sync: +P25p1\n"))
+        with tempfile.TemporaryDirectory() as folder:
+            row = observe(lines, 11, 12, Path(folder), 10)
+        self.assertEqual(row["transition_sync_ms"], 100)
+        self.assertEqual(row["dwell_sync_ms"], 1200)
+        self.assertEqual(row["counts"], {"P25p1": 1})

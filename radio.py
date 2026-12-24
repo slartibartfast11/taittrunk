@@ -66,6 +66,7 @@ class Link:
         self.port, self.trace = port, trace
         self.timeout, self.settle = timeout, settle
         self.parser = Parser()
+        self.timing = None
 
     def log(self, direction, data):
         print(f"{stamp()} {direction} {data!r}", file=self.trace, flush=True)
@@ -79,6 +80,8 @@ class Link:
     def send(self, ident, data=""):
         wire = frame(ident, data)
         self.log("TX", wire)
+        if self.timing is not None:
+            self.timing[ident + "_sent"] = time.monotonic()
         if self.port.write(wire) != len(wire):
             raise OSError("Short serial write")
         self.port.flush()
@@ -106,6 +109,8 @@ class Link:
             if any(match(p) for p in packets):
                 if matched_at is None:
                     matched_at = time.monotonic()
+                    if self.timing is not None:
+                        self.timing[ident + "_reply"] = matched_at
             if matched_at is not None and time.monotonic() >= matched_at + guard:
                 break
         return replies
@@ -207,7 +212,15 @@ def receiver(config, directory):
                     raise RuntimeError("Reset unverified. Power-cycle the radio")
 
 
-def tune(link, hz, probe=False):
+def tune(link, hz, probe=False, *, timing=None):
+    link.timing = timing
+    try:
+        return _tune(link, hz, probe)
+    finally:
+        link.timing = None
+
+
+def _tune(link, hz, probe):
     if type(hz) is not int or not 100000000 <= hz <= 999999999:
         raise ValueError("Use nine-digit integer Hz")
     replies = link.exchange("R", str(hz), lambda p: ccr_match(p, "R"), guard=link.settle)

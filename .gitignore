@@ -1,0 +1,7 @@
+config.toml
+logs/
+*.log
+*.jsonl
+*.wav
+.venv/
+__pycache__/

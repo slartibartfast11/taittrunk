@@ -49,3 +49,15 @@ class Bench(unittest.TestCase):
             self.assertIn("Sync:", (Path(folder) / "decoder.log").read_text())
         self.assertEqual(events[1]["site"], "3")
         self.assertEqual(events[-1]["counts"]["DMR"], 1)
+
+    def test_startup(self):
+        parse = decoder.Parser().parse
+        parse("Group Voice Channel Grant Update - Implicit")
+        warning = "Base Frequency Not Found - Iden: 2 or Channel not found in import file"
+        self.assertEqual(parse(warning)["event"], "unresolved_frequency")
+        self.assertIsNone(parse("Frequency: 453.200000 MHz;"))
+        plan = "Iden: 2; Base Frequency: 453000000 Hz; Spacing: 6250 Hz;"
+        self.assertEqual(parse(plan)["event"], "bandplan")
+        parse("Group Voice Channel Grant Update - Implicit")
+        parse("Channel 1 [2020] Group 1 [42][002A]")
+        self.assertEqual(parse("Frequency: 453.200000 MHz;")["event"], "grant")

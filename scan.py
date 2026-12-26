@@ -107,11 +107,11 @@ def probe(lines, start, dwell):
 
 
 def hold(lines, seconds):
-    # A fixed hold, not a silence/hang timer. Consume output throughout so
-    # the next channel has no backlog of old voice or data frames.
+    # Stay until seconds have elapsed without a voice payload on either
+    # slot. Data, idle and link-control headers never extend the deadline.
     deadline = time.monotonic() + seconds
     count = 0
-    while time.monotonic() < deadline:
+    while True:
         try:
             received, line = lines.get(timeout=max(0, deadline-time.monotonic()))
         except queue.Empty:
@@ -123,6 +123,7 @@ def hold(lines, seconds):
             break
         if voice_burst(line):
             count += 1
+            deadline = max(deadline, received + seconds)
     return count
 
 
@@ -145,7 +146,7 @@ def run(config, directory, args, channels, command, emit):
                 burst, syncs = probe(lines, start, args.dwell)
                 if burst:
                     hits += 1
-                    emit("voice", hz=hz, hold_seconds=args.hold, **burst)
+                    emit("voice", hz=hz, hang_seconds=args.hold, **burst)
                     voice_count = hold(lines, args.hold)
                     emit("resume", hz=hz, additional_voice_bursts=voice_count)
                 else:
@@ -170,8 +171,8 @@ def main():
     cli.add_argument("--config", default="config.toml")
     cli.add_argument("--dwell", type=float, default=0.6,
                      help="Seconds to look for voice after tune/discard (default 0.6)")
-    cli.add_argument("--hold", type=float, default=4,
-                     help="Fixed stop duration seconds after voice (default 4)")
+    cli.add_argument("--hold", "--hang", dest="hold", type=float, default=4,
+                     help="Seconds without voice before resuming (default 4)")
     cli.add_argument("--passes", type=int, default=0,
                      help="Number of complete passes (0 = continuous)")
     cli.add_argument("--mute", action="store_true", help="Disable audio output")
@@ -194,7 +195,7 @@ def main():
     if args.preview:
         for hz in channels:
             print(f"{hz / 1000000:.6f} MHz")
-        print(f"{len(channels)} channels; dwell {args.dwell:g}s; hold {args.hold:g}s")
+        print(f"{len(channels)} channels; dwell {args.dwell:g}s; hang {args.hold:g}s")
         return 0
 
     directory = Path("logs") / stamp().replace(":", "-")

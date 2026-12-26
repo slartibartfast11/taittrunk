@@ -144,10 +144,11 @@ Stop other serial controllers first. Scan continuously by default, or
 add --passes 1 for a single round. Each tune observes the configured
 settle and discard timing followed by a 0.6-second voice-detection dwell
 (configurable via --dwell). A DMR VC1-VC6 or VOICE burst on either slot
-triggers a fixed 4-second hold (--hold), measured from detection, even
-if the call ends earlier. Hold does not extend while voice continues.
-Ordinary DMR sync, idle slots, CSBK, voice link-control headers and GPS/data
-alone do not trigger a stop. A short dwell can miss intermittent traffic.
+starts a 4-second voice-idle hang timer (--hold or --hang). Each new
+voice payload on either slot resets the deadline, so the scanner remains
+on the channel while voice continues and for four seconds after the last
+voice burst. Ordinary DMR sync, idle slots, CSBK, voice link-control
+headers and GPS/data neither trigger a stop nor reset the hang timer. A short dwell can miss intermittent traffic.
 
 The scanner uses a single console decoder in DMR-only mode and enables
 normal audio on both slots (PulseAudio if the configured output is null).

@@ -57,12 +57,46 @@ class ScanTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "status 7"):
             scan.hold(lines, .1)
 
-    def test_hold_does_not_extend_on_voice(self):
-        now = time.monotonic()
-        lines = queue.Queue()
-        lines.put((now, line("VC1")))
-        lines.put((now+1, line("VC2")))
-        self.assertEqual(scan.hold(lines, .01), 1)
+    def simulate_hold(self, schedule):
+        # Queue and clock advance together, without real-time sleeps.
+        clock = [100.0]
+        pending = [(100.0 + offset, value) for offset, value in schedule]
+
+        def get(timeout):
+            end = clock[0] + timeout
+            if not pending or pending[0][0] >= end:
+                clock[0] = end
+                raise queue.Empty
+            received, value = pending.pop(0)
+            clock[0] = max(clock[0], received)
+            return received, value
+
+        with patch.object(scan.time, "monotonic", side_effect=lambda: clock[0]):
+            count = scan.hold(SimpleNamespace(get=get), 4)
+        return clock[0] - 100.0, count
+
+    def test_hold_resets_on_voice_on_both_slots(self):
+        elapsed, count = self.simulate_hold([
+            (3, line("VC1", 1)),
+            (6, line("VC2", 2)),
+            (9, line("VC3", 1)),
+            (12, line("IDLE")),
+            (13.1, line("VC4")),
+        ])
+        self.assertEqual((elapsed, count), (13, 3))
+
+    def test_data_does_not_extend_hang(self):
+        elapsed, count = self.simulate_hold([
+            (1, line("GPS")),
+            (2, line("VLC")),
+            (3, line("CSBK")),
+            (4.1, line("VC1")),
+        ])
+        self.assertEqual((elapsed, count), (4, 0))
+
+    def test_stale_voice_does_not_shorten_hang(self):
+        elapsed, count = self.simulate_hold([(-2, line("VC1"))])
+        self.assertEqual((elapsed, count), (4, 1))
 
     def test_decoder_preserves_gain_and_input(self):
         command = ["dsd-fme", "-i", "pulse:3", "-g", "10", "-o", "null",

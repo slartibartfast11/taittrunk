@@ -107,7 +107,7 @@ The survey and discovery commands take MHz. Both followers take integer Hz.
 | Tool | Purpose | Results |
 |---|---|---|
 | bandscan.py | Sweep an inclusive range, classifying repeated syncs | summary.csv and sync.jsonl |
-| follow.py | Sample P25 group grants and updates for a fixed dwell, then check control reacquisition | follow.jsonl |
+| follow.py | Continuously follow P25 group grants and updates for a fixed dwell, then reacquire control | follow.jsonl |
 | dmr_discover.py | Correlate Connect Plus grants with observed slot, target and source | map.csv and discover.jsonl |
 | tier3_follow.py | Follow logical group grants on the two configured Capacity Max sites | tier3.jsonl |
 
@@ -116,10 +116,38 @@ Remove --preview to tune. Both followers require integer Hz.
 
 ```sh
 python bandscan.py 400 401 --step 12500 --preview
-python follow.py --hz 400000000 --low 400000000 --high 401000000 --count 5
+python follow.py --hz 400000000 --low 400000000 --high 401000000
 python dmr_discover.py 400 --survey logs/RUN/summary.csv --site 7 8 --preview
 python tier3_follow.py --hz 400000000 --preview
 ```
+
+### Continuous P25 following
+
+`follow.py` now runs until Ctrl+C or SIGTERM (including a service stop).
+Add `--count 5` for the original finite test, which still checks that the
+home control channel is reacquired after the fifth excursion. The default
+`--count 0` is continuous. The `--hold` dwell is unchanged; this is still
+single-radio fixed-dwell following, not a complete call-end detector.
+
+Normal output and follow.jsonl contain startup, initial/recovered control
+lock, a compact summary of each traffic visit, an idle heartbeat (roughly
+every five minutes when waiting), timeout/retry, and exit/failure events.
+The call summary counts observed P25 syncs/voice markers, not decoded audio.
+Routine tuning and per-frame events are suppressed. Raw decoder and serial
+output are kept as bounded in-memory tails (last 1024 writes per stream)
+and saved to decoder.log and wire.log on orderly exit or failure. For live
+raw traces and detailed JSON events, add `--debug`. All rolling logs keep the
+current file and two backups (.1 and .2), targeting 1 MiB each. Earlier
+session directories are not deleted automatically.
+
+If no matching home-channel report is seen, continuous mode retunes and
+tries again. The control timeout defaults to 60 seconds and can be set
+using `--control-timeout`. Finite mode still fails on control timeout.
+A changed system identity, failed tune or decoder exit causes an explicit
+error and nonzero exit, rather than blindly following an unverified site.
+The normal radio context attempts verified CCR exit on shutdown.
+For unattended use with systemd, set Restart=on-failure and RestartSec=10;
+check the session log before restarting after an uncertain CCR reset.
 
 For Tier III append one section per control frequency to your ignored
 config.toml. Copy SYS from the serving report as a hexadecimal integer.

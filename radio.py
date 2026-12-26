@@ -5,6 +5,8 @@ import re
 import time
 from dataclasses import dataclass
 
+from logfiles import trace_log
+
 ERRORS = {
     "01": "invalid command",
     "02": "checksum error",
@@ -69,7 +71,8 @@ class Link:
         self.timing = None
 
     def log(self, direction, data):
-        print(f"{stamp()} {direction} {data!r}", file=self.trace, flush=True)
+        self.trace.write(f"{stamp()} {direction} {data!r}\n")
+        self.trace.flush()
 
     def read(self):
         chunk = self.port.read(min(self.port.in_waiting or 1, 4096))
@@ -178,12 +181,12 @@ def rssi(link, *, ccr=False):
 
 
 @contextmanager
-def receiver(config, directory):
+def receiver(config, directory, *, trace_mode="full"):
     import serial
 
     with serial.Serial(config["device"], config["baud"], timeout=0.025,
-                       write_timeout=2, exclusive=True) as port, open(
-            directory / "wire.log", "w") as trace:
+                       write_timeout=2, exclusive=True) as port, trace_log(
+            directory / "wire.log", trace_mode) as trace:
         link = Link(port, trace, 2, config["settle"])
         link.collect(0.2)
         identity, _ = model(link)

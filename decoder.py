@@ -6,6 +6,8 @@ import subprocess
 import threading
 import time
 
+from logfiles import trace_log
+
 
 class Parser:
     def __init__(self):
@@ -61,19 +63,44 @@ class Parser:
 
 
 @contextmanager
-def stream(command, directory):
-    lines = queue.SimpleQueue()
-    with open(directory / "decoder.log", "w", buffering=1) as log:
+def stream(command, directory, *, trace_mode="full", max_pending=0):
+    lines = queue.Queue(maxsize=max_pending)
+    lines.dropped = 0
+    lines.decoder_error = None
+
+    def enqueue(item):
+        # A slow consumer must not grow an unlimited backlog. Keep recent
+        # observations rather than block the pipe reader and the decoder.
+        while True:
+            try:
+                lines.put_nowait(item)
+                return
+            except queue.Full:
+                try:
+                    lines.get_nowait()
+                    lines.dropped += 1
+                except queue.Empty:
+                    pass
+
+    with trace_log(directory / "decoder.log", trace_mode) as log:
         process = subprocess.Popen(command, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, errors="replace")
 
         def read():
             try:
                 for line in process.stdout:
-                    lines.put((time.monotonic(), line))
+                    enqueue((time.monotonic(), line))
                     log.write(line)
+            except Exception as error:
+                lines.decoder_error = f"Decoder reader failed: {error}"
             finally:
-                lines.put((time.monotonic(), None))
+                if lines.decoder_error is None:
+                    code = process.poll()
+                    lines.decoder_error = (
+                        "Decoder output closed" if code is None
+                        else f"Decoder exited with status {code}"
+                    )
+                enqueue((time.monotonic(), None))
 
         worker = threading.Thread(target=read, daemon=True)
         worker.start()

@@ -107,6 +107,7 @@ The survey and discovery commands take MHz. Both followers take integer Hz.
 | Tool | Purpose | Results |
 |---|---|---|
 | bandscan.py | Sweep an inclusive range, classifying repeated syncs | summary.csv and sync.jsonl |
+| scan.py | Continuously scan a list of conventional DMR frequencies; stop only on voice | scan.jsonl |
 | follow.py | Continuously follow P25 group grants and updates for a fixed dwell, then reacquire control | follow.jsonl |
 | dmr_discover.py | Correlate Connect Plus grants with observed slot, target and source | map.csv and discover.jsonl |
 | tier3_follow.py | Follow logical group grants on the two configured Capacity Max sites | tier3.jsonl |
@@ -120,6 +121,49 @@ python follow.py --hz 400000000 --low 400000000 --high 401000000
 python dmr_discover.py 400 --survey logs/RUN/summary.csv --site 7 8 --preview
 python tier3_follow.py --hz 400000000 --preview
 ```
+
+### Conventional DMR voice scanner
+
+Add a separate scan list to config.toml, in integer Hz:
+
+```toml
+[scan]
+frequencies = [400000000, 400012500, 400025000]
+```
+
+```sh
+python scan.py --preview
+python scan.py
+python scan.py 400.000 400.0125 400.025 --hold 4
+```
+
+Examples use illustrative frequencies. Positional frequencies are MHz and
+override the configured list; if neither is supplied, the existing
+top-level frequencies list is used. Repeated frequencies are removed.
+Stop other serial controllers first. Scan continuously by default, or
+add --passes 1 for a single round. Each tune observes the configured
+settle and discard timing followed by a 0.6-second voice-detection dwell
+(configurable via --dwell). A DMR VC1-VC6 or VOICE burst on either slot
+starts a 4-second voice-idle hang timer (--hold or --hang). Each new
+voice payload on either slot resets the deadline, so the scanner remains
+on the channel while voice continues and for four seconds after the last
+voice burst. Ordinary DMR sync, idle slots, CSBK, voice link-control
+headers and GPS/data neither trigger a stop nor reset the hang timer. A short dwell can miss intermittent traffic.
+
+The scanner uses a single console decoder in DMR-only mode and enables
+normal audio on both slots (PulseAudio if the configured output is null).
+It preserves input and gain options, removes decoder-owned tuning,
+ncurses, and recording switches. Add --mute for metadata-only testing.
+It does not record waveform/voice captures. The decoder is still attached
+during tuning, so buffered or very brief audio may be heard during probes.
+Encrypted voice bursts can trigger the hold even if the decoder mutes
+them. No decryption or encryption override is needed.
+
+Normal logging includes voice hits, a periodic heartbeat and stop/error
+events. Add --debug for skipped-channel sync counts and live rolling
+decoder/wire traces. Like follow.py, scan.jsonl is rotated and the normal
+raw trace tails are written on shutdown. Ctrl+C or SIGTERM triggers the
+normal verified CCR exit; a rejected tune or decoder exit is an error.
 
 ### Continuous P25 following
 

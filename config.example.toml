@@ -6,3 +6,6 @@ settle = 0.30     # seconds to watch for a delayed tune rejection
 discard = 0.50    # ignore buffered decoder output after tuning
 dwell = 6.0       # seconds per accepted frequency after discard
 probe_rssi = false
+
+[scan]
+frequencies = []  # conventional DMR channels, integer Hz

@@ -521,7 +521,12 @@ def main():
             raise ValueError("Invalid timing, frequency bounds or count")
         print(f"Network: {network.name}")
         print(f"Receive range: {mhz(args.low)}–{mhz(args.high)} MHz")
-        if args.base is not None:
+        if args.segments:
+            print(f"Bandplan segments (inference {'enabled' if args.infer else 'disabled'}):")
+            for segment in args.segments:
+                print(f"  {segment.name}: LPCN {segment.first}–{segment.last} | "
+                      f"{mhz(segment.base)} + LPCN * {mhz(segment.step)} MHz")
+        elif args.base is not None:
             print(f"Bandplan: {mhz(args.base)} + LPCN * {mhz(args.step)} MHz"
                   f" (inference {'enabled' if args.infer else 'disabled'})")
         else:
@@ -557,6 +562,7 @@ def main():
             emit("run",network=network.name,profile=str(args.network),
                  base_mhz=mhz(args.base) if args.base is not None else None,
                  step_mhz=mhz(args.step) if args.step is not None else None,
+                 bandplan_segments=[segment.as_dict() for segment in args.segments],
                  sites=[{"frequency_mhz":mhz(s.hz),"syscode":f"{s.syscode:04X}"} for s in sites],
                  discard_s=args.discard,cc_dwell_s=args.cc_dwell, inferred=args.infer)
             run(args,config,sites,shared,network.channels,all_controls,folder,emit,display)

@@ -1,0 +1,41 @@
+{
+  "name": "Illustrative split-band Tier III network (fictional)",
+  "receive_range_mhz": ["450.000000", "456.000000"],
+  "bandplan": {
+    "infer": true,
+    "segments": [
+      {
+        "name": "lower",
+        "lpcn_range": [80, 160],
+        "base_mhz": "450.000000",
+        "step_mhz": "0.012500"
+      },
+      {
+        "name": "upper",
+        "lpcn_range": [280, 360],
+        "base_mhz": "451.000000",
+        "step_mhz": "0.012500"
+      }
+    ]
+  },
+  "lcn_map": {
+    "101": "451.262500"
+  },
+  "sites": [
+    {
+      "id": 1,
+      "control_mhz": "451.000000",
+      "syscode": "1001",
+      "colour": 1,
+      "lcn_map": {
+        "100": "451.275000"
+      }
+    },
+    {
+      "id": 2,
+      "control_mhz": "454.500000",
+      "syscode": "1002",
+      "colour": 1
+    }
+  ]
+}

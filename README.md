@@ -174,6 +174,31 @@ an otherwise-unmapped logical channel resolves as base + LPCN * step. This is
 a hypothesis, not proof of a mapping. Inference defaults to false; an absent
 bandplan permits explicit maps and absolute grants only. CLI --no-infer
 disables a profile's inference. --infer requires a bandplan.
+
+For networks with noncontiguous frequency plans, replace the single base
+and step with a list of named, bounded segments (see the fictional
+network.split.example.json):
+
+```json
+"bandplan": {
+  "infer": true,
+  "segments": [
+    {"name": "lower", "lpcn_range": [80, 160], "base_mhz": "450.000000", "step_mhz": "0.012500"},
+    {"name": "upper", "lpcn_range": [280, 360], "base_mhz": "451.000000", "step_mhz": "0.012500"}
+  ]
+}
+```
+
+Each inclusive LPCN range must contain integers within 1–4094 and must
+not overlap another segment. Names are optional (default: first-last)
+and must be unique. Each segment uses its own base + LPCN * step; the
+base is the intercept at LPCN zero, not the frequency of the first
+channel. A grant outside all segments is logged as unmapped and never
+causes an inferred retune. There is no fallback across gaps. Limit ranges
+to evidence-backed bounds until further RF observations justify expansion.
+The map method records the segment as inferred_bandplan:<name> in
+grant logs and the terminal. The original single-base format remains
+supported unchanged.
 Resolution order: absolute on-air frequency; per-site CLI override; global
 CLI override; site profile map; network profile map; inferred bandplan.
 Known control frequencies (including those excluded by --site) and traffic
@@ -182,6 +207,7 @@ frequencies outside the receive range are never followed.
 ```sh
 # Fictional examples, no hardware:
 python tier3_follow_multi.py --network network.example.json --preview
+python tier3_follow_multi.py --network network.split.example.json --preview
 python tier3_follow_multi.py --network network.example.json --site 451.0 --preview
 python tier3_follow_multi.py --network network.example.json --map 451.0:100=451.3 --preview
 python tier3_follow_multi.py --self-test

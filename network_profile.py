@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import json
 
-from fast_ccr import mhz_to_hz
+from fast_ccr import mhz, mhz_to_hz
 
 
 @dataclass
@@ -16,6 +16,22 @@ class Site:
     overrides: dict = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class BandplanSegment:
+    name: str
+    first: int
+    last: int
+    base: int
+    step: int
+
+    def formula(self, lpcn):
+        return self.base + lpcn * self.step
+
+    def as_dict(self):
+        return dict(name=self.name, lpcn_range=[self.first, self.last],
+                    base_mhz=mhz(self.base), step_mhz=mhz(self.step))
+
+
 @dataclass
 class Network:
     name: str
@@ -26,6 +42,7 @@ class Network:
     step: int | None
     infer: bool
     channels: dict
+    segments: tuple[BandplanSegment, ...] = ()
 
 
 def frequency(value):
@@ -46,6 +63,35 @@ def channel_map(values, low, high):
             raise ValueError(f"Invalid, duplicate or out-of-range LPCN mapping: {key}")
         mapping[n] = hz
     return mapping
+
+
+def bandplan_segments(values):
+    """Validate bounded segments; never infer through a gap or overlap."""
+    if not isinstance(values, list) or not values:
+        raise ValueError("bandplan.segments must be a nonempty list")
+    segments = []
+    names = set()
+    for entry in values:
+        if not isinstance(entry, dict):
+            raise ValueError("Each bandplan segment must be an object")
+        bounds = entry["lpcn_range"]
+        if (not isinstance(bounds, list) or len(bounds) != 2
+                or any(type(n) is not int for n in bounds)
+                or not 1 <= bounds[0] <= bounds[1] <= 4094):
+            raise ValueError("Segment lpcn_range must be an inclusive integer pair within 1–4094")
+        first, last = bounds
+        name = entry.get("name", f"{first}-{last}")
+        if not isinstance(name, str) or not name.strip() or name in names:
+            raise ValueError("Segment names must be nonempty and unique")
+        names.add(name)
+        segments.append(BandplanSegment(name, first, last,
+                                        frequency(entry["base_mhz"]),
+                                        mhz_to_hz(entry["step_mhz"])))
+    segments.sort(key=lambda segment: segment.first)
+    for left, right in zip(segments, segments[1:]):
+        if left.last >= right.first:
+            raise ValueError("Bandplan segment LPCN ranges overlap")
+    return tuple(segments)
 
 
 def load_network(path):
@@ -69,9 +115,17 @@ def load_network(path):
     plan = raw.get("bandplan")
     base = step = None
     infer = False
+    segments = ()
     if plan is not None:
-        base = frequency(plan["base_mhz"])
-        step = mhz_to_hz(plan["step_mhz"])
+        if not isinstance(plan, dict):
+            raise ValueError("bandplan must be an object")
+        if "segments" in plan:
+            if "base_mhz" in plan or "step_mhz" in plan:
+                raise ValueError("Use either a single bandplan or segments, not both")
+            segments = bandplan_segments(plan["segments"])
+        else:
+            base = frequency(plan["base_mhz"])
+            step = mhz_to_hz(plan["step_mhz"])
         infer = plan.get("infer", False)
         if type(infer) is not bool:
             raise ValueError("bandplan.infer must be a boolean")
@@ -95,7 +149,7 @@ def load_network(path):
                           channel_map(entry.get("lcn_map", {}), low, high)))
     if not sites or len({s.hz for s in sites}) != len(sites):
         raise ValueError("At least one site and unique control frequencies required")
-    return Network(name, sites, low, high, base, step, infer, channels)
+    return Network(name, sites, low, high, base, step, infer, channels, segments)
 
 
 def configure(args):
@@ -109,8 +163,9 @@ def configure(args):
         sites = [s for s in sites if s.hz in requested]
     args.low, args.high = network.low, network.high
     args.base, args.step = network.base, network.step
+    args.segments = network.segments
     args.infer = network.infer if args.infer is None else args.infer
-    if args.infer and network.base is None:
+    if args.infer and network.base is None and not network.segments:
         raise ValueError("Inference enabled but no bandplan provided")
     shared_overrides = {}
     for value in args.map:
@@ -141,5 +196,11 @@ def resolve(call, site, args, shared, global_map):
         if n in mapping:
             return mapping[n], method
     if args.infer:
+        segments = getattr(args, "segments", ())
+        if segments:
+            for segment in segments:
+                if segment.first <= n <= segment.last:
+                    return segment.formula(n), f"inferred_bandplan:{segment.name}"
+            return None, "unmapped_bandplan_segment"
         return args.base + n * args.step, "inferred_bandplan"
     return None, "unmapped"

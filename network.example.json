@@ -1,0 +1,30 @@
+{
+  "name": "Illustrative Tier III network (fictional)",
+  "receive_range_mhz": ["450.000000", "455.000000"],
+  "bandplan": {
+    "base_mhz": "450.000000",
+    "step_mhz": "0.012500",
+    "infer": false
+  },
+  "lcn_map": {
+    "100": "451.250000",
+    "101": "451.262500"
+  },
+  "sites": [
+    {
+      "id": 1,
+      "control_mhz": "451.000000",
+      "syscode": "1001",
+      "colour": 1,
+      "lcn_map": {
+        "100": "451.275000"
+      }
+    },
+    {
+      "id": 2,
+      "control_mhz": "452.000000",
+      "syscode": "1002",
+      "colour": 1
+    }
+  ]
+}

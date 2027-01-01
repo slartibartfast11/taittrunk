@@ -13,6 +13,7 @@ from pathlib import Path
 import argparse
 import json
 import math
+import os
 import queue
 import re
 import sys
@@ -23,6 +24,7 @@ from decoder import stream
 from radio import stamp
 from fast_ccr import mhz_to_hz, mhz, receiver
 from network_profile import Site, configure, resolve
+from follower_display import Display, GrantLog, grant_outcome
 from tier3_follow import ANSI, SYSTEM, DETAIL, BURST, LINK
 
 
@@ -123,8 +125,10 @@ class ControlParser:
         return None
 
 
-def next_line(lines,link,deadline):
+def next_line(lines,link,deadline,poll=None):
     """Short queue wait lets us detect CCR late errors and carrier loss."""
+    if poll is not None:
+        poll()
     link.check_late()
     remaining=deadline-time.monotonic()
     if remaining<=0:
@@ -142,10 +146,9 @@ def voice_grant(kind):
     return kind in {"TV_GRANT","PV_GRANT","PV_GRANT_DX","BTV_GRANT"}
 
 
-def control_visit(lines,link,site,ready,args,shared,global_map,all_controls,blocked,emit):
+def control_visit(lines,link,site,ready,args,shared,global_map,all_controls,blocked,emit,poll=None):
     if not link.port.cd:
         emit("control_result",site=site.label,control=mhz(site.hz),reason="no_carrier")
-        print("  no carrier",flush=True)
         return None
     cutoff=ready+args.discard
     end=cutoff+args.cc_dwell
@@ -153,7 +156,7 @@ def control_visit(lines,link,site,ready,args,shared,global_map,all_controls,bloc
     wrong_seen=set()
     grants=0
     while time.monotonic()<end:
-        item=next_line(lines,link,end)
+        item=next_line(lines,link,end,poll)
         if item is None:
             continue
         received,line=item
@@ -195,8 +198,6 @@ def control_visit(lines,link,site,ready,args,shared,global_map,all_controls,bloc
 
     emit("control_result",site=site.label,control=mhz(site.hz),
          reason="timeout" if parser.locked else "no_verified_identity",grants=grants)
-    if not parser.locked:
-        print("  no verified site identity",flush=True)
     return None
 
 
@@ -204,7 +205,7 @@ def grant_key(call):
     return (call["control_hz"],call["hz"],call["slot"],call["target"],call["source"])
 
 
-def traffic_visit(lines,link,site,call,ready,args,emit):
+def traffic_visit(lines,link,site,call,ready,args,emit,poll=None):
     """Follow the granted RF carrier. Audio is already on, including other slot.
 
     Track slot activity separately from actual target+source match, so a
@@ -220,20 +221,27 @@ def traffic_visit(lines,link,site,call,ready,args,emit):
     wrong_targets=set()
     seen_site=None
     counts=Counter()
-    had_carrier=bool(link.port.cd)
+    carrier_at_tune=bool(link.port.cd)
+    # A delayed DCD release from the control channel is not traffic evidence.
+    had_carrier=False
     first_activity=None
     unexpected_controls=Counter()
 
     def finish(reason):
         return dict(reason=reason,site_match=seen_site==site.syscode,
                     target_match=matching,slot_active=last_activity is not None,
-                    carrier_seen=had_carrier,burst_counts=dict(counts),
+                    carrier_seen=had_carrier,carrier_at_tune=carrier_at_tune,
+                    observed_syscode=f"{seen_site:04X}" if seen_site is not None else None,
+                    burst_counts=dict(counts),
                     other_targets=sorted(wrong_targets),
                     acquire_ms=round((first_activity-ready)*1000,1) if first_activity else None,
                     seconds=round(time.monotonic()-ready,3))
 
     while True:
         now=time.monotonic()
+        cd=bool(link.port.cd)
+        if cd and now>=cutoff:
+            had_carrier=True
         if now>=limit:
             return finish("maximum")
         if last_activity is None and now>=acquire_until:
@@ -241,9 +249,7 @@ def traffic_visit(lines,link,site,call,ready,args,emit):
         if last_activity is not None and now>=last_activity+args.hang:
             return finish("hang_timeout")
 
-        cd=bool(link.port.cd)
         if cd:
-            had_carrier=True
             down_since=None
         elif down_since is None:
             down_since=now
@@ -251,11 +257,14 @@ def traffic_visit(lines,link,site,call,ready,args,emit):
             return finish("carrier_lost")
 
         deadline=min(limit,acquire_until if last_activity is None else last_activity+args.hang)
-        item=next_line(lines,link,deadline)
+        item=next_line(lines,link,deadline,poll)
         if item is None:
             continue
         received,line=item
-        if not cutoff<=received<deadline or ERROR.search(line):
+        if not cutoff<=received<deadline:
+            continue
+        if ERROR.search(line):
+            last_voice_slot=None
             continue
         if SYSTEM.search(line):
             # One late buffered report from the home CC can leak over a hop.
@@ -303,9 +312,10 @@ def traffic_visit(lines,link,site,call,ready,args,emit):
         lc=LINK.search(line)
         if lc and last_voice_slot is not None:
             slot,target,source=map(int,lc.groups())
-            if slot!=last_voice_slot:
-                continue
+            expected_slot=last_voice_slot
             last_voice_slot=None
+            if slot!=expected_slot:
+                continue
             if "Terminator" in line or not target or not source:
                 continue
             if target==call["target"] and (not call["source"] or source==call["source"]):
@@ -313,45 +323,61 @@ def traffic_visit(lines,link,site,call,ready,args,emit):
                 if not matching:
                     matching=True
                     emit("matched_call",frequency=mhz(call["hz"]),slot=slot,target=target,source=source)
+                # Only a valid LC for the granted slot and matching call can
+                # attribute an encryption indication to this excursion.
+                if re.search(r"\bEncrypted\b",line,re.I):
+                    emit("encryption",frequency=mhz(call["hz"]),slot=slot,target=target,source=source)
+                    if args.skip_encrypted:
+                        return finish("encrypted")
             elif target!=call["target"]:
                 if target not in wrong_targets:
                     wrong_targets.add(target)
                     emit("other_call",frequency=mhz(call["hz"]),slot=slot,target=target,
                          expected_target=call["target"])
-        if re.search(r"\bEncrypted\b",line,re.I) and matching and args.skip_encrypted:
-            return finish("encrypted")
 
 
-def run(args,config,sites,shared,global_map,all_controls,folder,emit):
+
+def run(args,config,sites,shared,global_map,all_controls,folder,emit,display):
     command=audio_command(config["command"],"null" if args.mute else args.audio_output)
     blocked={}
     visits=excursions=completed_passes=0
-    with stream(command,folder) as lines, receiver(args,config,folder) as link:
+
+    def scan(lines,link):
+        nonlocal blocked,visits,excursions,completed_passes
         while (not args.count or excursions<args.count) and (not args.visits or visits<args.visits):
             for site in sites:
+                display.poll()
                 if (args.count and excursions>=args.count) or (args.visits and visits>=args.visits):
                     break
                 visits+=1
                 now=time.monotonic()
                 blocked={k:expiry for k,expiry in blocked.items() if expiry>now}
-                print(f"CC {mhz(site.hz)} MHz  site {site.label} SYS {site.syscode:04X}",flush=True)
                 timing=link.fast_tune(site.hz,args.settle_ms/1000)
                 ready=time.monotonic()
-                emit("control_tune",frequency=mhz(site.hz),syscode=f"{site.syscode:04X}",**timing)
-                call=control_visit(lines,link,site,ready,args,shared,global_map,all_controls,blocked,emit)
+                emit("control_tune",site=site.label,frequency=mhz(site.hz),
+                     syscode=f"{site.syscode:04X}",**timing)
+                call=control_visit(lines,link,site,ready,args,shared,global_map,
+                                   all_controls,blocked,emit,display.poll)
                 if call is None:
                     continue
                 excursions+=1
-                print(f"  -> {mhz(call['hz'])} MHz  LPCN {call['lpcn']} TS{call['slot']}"
-                      f" {call['grant_type']} target {call['target']} [{call['map_method']}]",flush=True)
-                timing=link.fast_tune(call["hz"],args.settle_ms/1000)
-                ready=time.monotonic()
-                emit("traffic_tune",frequency=mhz(call["hz"]),attempt=excursions,**call,**timing)
-                result=traffic_visit(lines,link,site,call,ready,args,emit)
-                emit("traffic_result",attempt=excursions,frequency=mhz(call["hz"]),**call,**result)
-                print(f"  <- {result['reason']}; carrier={int(result['carrier_seen'])}"
-                      f" slot={int(result['slot_active'])} target_match={int(result['target_match'])}"
-                      f" site_match={int(result['site_match'])}",flush=True)
+                attempt_fields=dict(call,attempt=excursions,site=site.label,frequency=mhz(call["hz"]))
+                stage="tune"
+                started=time.monotonic()
+                try:
+                    timing=link.fast_tune(call["hz"],args.settle_ms/1000)
+                    ready=time.monotonic()
+                    stage="traffic"
+                    emit("traffic_tune",**attempt_fields,**timing)
+                    result=traffic_visit(lines,link,site,call,ready,args,emit,display.poll)
+                except (Exception,KeyboardInterrupt) as exc:
+                    reason=("interrupted" if isinstance(exc,KeyboardInterrupt)
+                            else "tune_error" if stage=="tune" else "receiver_error")
+                    emit("traffic_result",**attempt_fields,reason=reason,outcome=reason,
+                         carrier_seen=None,slot_active=None,target_match=None,site_match=None,
+                         seconds=round(time.monotonic()-started,3),error=str(exc))
+                    raise
+                emit("traffic_result",**attempt_fields,**result,outcome=grant_outcome(result))
                 blocked[grant_key(call)]=time.monotonic()+args.cooldown
                 # Always rotate to the next control after an excursion.
             completed_passes+=1
@@ -359,6 +385,9 @@ def run(args,config,sites,shared,global_map,all_controls,folder,emit):
                 link.heartbeat()
         emit("summary",control_visits=visits,traffic_excursions=excursions,
              completed_passes=completed_passes)
+
+    with stream(command,folder) as lines, receiver(args,config,folder) as link:
+        display.run(lambda: scan(lines,link))
 
 
 def self_test():
@@ -463,6 +492,8 @@ def main():
     cli.add_argument("--skip-encrypted",action="store_true")
     cli.add_argument("--mute",action="store_true",help="disable audio output")
     cli.add_argument("--audio-output",default="pulse",help="DSD-FME output device, default pulse")
+    cli.add_argument("--tui",action=argparse.BooleanOptionalAction,default=None,
+                     help="curses display (default interactive terminal); --no-tui for line output")
     cli.add_argument("--wire-log",action="store_true")
     cli.add_argument("--output",type=Path,help="new log directory")
     cli.add_argument("--preview",action="store_true",help="show selected controls, no hardware or decoder")
@@ -505,19 +536,30 @@ def main():
         if ("command" not in config or not isinstance(config["command"],list)
                 or not config["command"] or not all(isinstance(x,str) for x in config["command"])):
             raise ValueError("Set existing DSD-FME command in config.toml")
+        terminal=sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get("TERM","") not in {"","dumb"}
+        if args.tui is True and not terminal:
+            raise ValueError("--tui requires an interactive terminal with TERM set")
+        interactive=terminal if args.tui is None else args.tui
         folder=args.output or Path("logs")/stamp().replace(":","-")
         folder.mkdir(parents=True,exist_ok=False)
         print(f"Logs: {folder}; audio {'muted' if args.mute else args.audio_output} (both slots)",flush=True)
         print("Receive only: stop controller, disable radio scanning and prevent TX.",flush=True)
-        with (folder/"tier3_multi.jsonl").open("x",buffering=1) as log:
+        display=Display(network.name,folder,interactive,args.mute)
+        with (folder/"tier3_multi.jsonl").open("x",buffering=1) as log, \
+                (folder/"grant_outcomes.csv").open("x",newline="") as csv_file:
+            grants=GrantLog(csv_file)
             def emit(kind,**data):
-                print(json.dumps(dict(time=stamp(),event=kind,**data)),file=log,flush=True)
+                timestamp=stamp()
+                print(json.dumps(dict(time=timestamp,event=kind,**data)),file=log,flush=True)
+                if kind=="traffic_result":
+                    grants.record(timestamp,data)
+                display.event(kind,data)
             emit("run",network=network.name,profile=str(args.network),
                  base_mhz=mhz(args.base) if args.base is not None else None,
                  step_mhz=mhz(args.step) if args.step is not None else None,
                  sites=[{"frequency_mhz":mhz(s.hz),"syscode":f"{s.syscode:04X}"} for s in sites],
                  discard_s=args.discard,cc_dwell_s=args.cc_dwell, inferred=args.infer)
-            run(args,config,sites,shared,network.channels,all_controls,folder,emit)
+            run(args,config,sites,shared,network.channels,all_controls,folder,emit,display)
     except KeyboardInterrupt:
         print("\nStopped.",flush=True)
         return 130

@@ -202,3 +202,47 @@ The original follower remains available unchanged.
 
 The included example is purely fictional. Keep real profiles, decoder logs
 and monitored identities out of the repository.
+
+### Terminal display and grant evidence
+
+An interactive terminal starts the curses display automatically. The first
+status line retains the current serving control frequency, site and SYS
+while the second shows the granted talkgroup (or private/data target),
+source, timeslot, traffic frequency, LPCN and grant type. The history shows
+recent grant results and mapping provenance. Press q or Ctrl-C for normal
+receiver shutdown; use --no-tui for the original scrolling line output
+(or automatic line mode when stdout is redirected). --tui forces the display
+when running in a suitable terminal.
+
+Every attempted traffic-channel visit produces one row in
+logs/RUN/grant_outcomes.csv, and the equivalent traffic_result event in
+tier3_multi.jsonl. Rows contain the serving SYS/control/site, LPCN, attempted
+frequency, slot, target/source, map method, outcome and raw acquisition
+evidence. The outcomes are:
+
+| Outcome | Evidence |
+|---|---|
+| confirmed | DCD seen after discard, granted slot active and matching target/source decoded |
+| no_carrier | No DCD assertion observed during the post-discard acquisition |
+| slot_activity | DCD and granted slot activity, but no matching identity |
+| carrier_only | DCD without activity on the granted slot |
+| other_call | Another target seen, without matching target/source |
+| wrong_site | Inconsistent serving SYS or repeated control reports on traffic |
+| tune_error / receiver_error / interrupted | Attempt did not finish; no negative mapping evidence |
+
+A confirmed observation is useful evidence, not a permanent mapping change.
+A no-carrier result may be an incorrect inferred frequency, a short call
+that ended before tuning, a missed/weak carrier, or propagation. Repeated
+misses are more informative than one miss. DCD at tune completion is logged
+separately from DCD seen after discard to avoid counting a stale busy level
+from the previous control. Data grants may only produce slot/carrier
+evidence. The local JSON profile is never modified automatically.
+The JSONL file also retains skipped grants and supporting decoder events.
+`--skip-encrypted` only skips when a valid matching granted-slot voice link
+control explicitly identifies encryption; ambiguous privacy indications
+are deliberately not attributed to the current call.
+
+For offline regression checks:
+```sh
+python -m unittest -v test_network_profile test_follower_display
+```

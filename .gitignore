@@ -5,3 +5,6 @@ logs/
 *.wav
 .venv/
 __pycache__/
+
+# Local network profiles; only the fictional root example is tracked.
+/networks/
